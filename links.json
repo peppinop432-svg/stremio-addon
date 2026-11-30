@@ -1,16 +1,9 @@
 {
   "*": [
     {
-      "name": "Sito",
-      "title": "Cerca su Example",
-      "url": "https://example.com/search?imdb={id}"
-    }
-  ],
-  "tt1254207": [
-    {
-      "name": "Esempio",
-      "title": "Big Buck Bunny 720p",
-      "url": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+      "name": "Streamingcommunity",
+      "title": "Cerca su Streamingcommunity",
+      "url": "https://streamingcommunityz.mov={id}"
     }
   ]
 }
