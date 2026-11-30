@@ -30,11 +30,20 @@ const VIDEO = /\.(mp4|mkv|m3u8|webm|mov|avi)(\?.*)?$/i;
 
 // id film:  "tt1254207"   id serie: "tt0944947:1:2"
 async function getStreams(type, id) {
-  const entries = loadLinks()[id] || [];
+  const links = loadLinks();
+  const [imdb, season, episode] = id.split(':');
+  const fill = (s) =>
+    s
+      .replace(/\{id\}/g, imdb)
+      .replace(/\{season\}/g, season || '')
+      .replace(/\{episode\}/g, episode || '');
+  // "*" vale per tutti i titoli; {id}, {season}, {episode} vengono sostituiti
+  const generic = (links['*'] || []).map((e) => ({ ...e, url: fill(e.url) }));
+  const entries = [...(links[id] || []), ...generic];
   return entries.map((e) =>
     VIDEO.test(e.url)
-      ? { name: e.name || 'Link', title: e.title || e.url, url: e.url } // si riproduce in Stremio
-      : { name: e.name || 'Sito', title: e.title || e.url, externalUrl: e.url } // si apre nel browser
+      ? { name: e.name || 'Link', title: e.title || e.url, url: e.url }
+      : { name: e.name || 'Sito', title: e.title || e.url, externalUrl: e.url }
   );
 }
 
