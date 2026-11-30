@@ -1,0 +1,8 @@
+{
+  "name": "stremio-addon-stream",
+  "version": "1.0.0",
+  "private": true,
+  "main": "addon.js",
+  "scripts": { "start": "node addon.js" },
+  "engines": { "node": ">=18" }
+}
