@@ -5,4 +5,7 @@
   "main": "addon.js",
   "scripts": { "start": "node addon.js" },
   "engines": { "node": ">=18" }
+  "dependencies": {
+  "stremio-addon-sdk": "^1.6.10"
+}
 }
