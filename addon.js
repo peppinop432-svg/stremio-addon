@@ -1,99 +1,209 @@
-// Addon Stremio HTTP solo-stream, zero dipendenze, Node.js >= 16
-// Legge i link da links.json (ID IMDb -> lista di link).
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
+// addon.js — addon Stremio: titolo (da id IMDb) → ricerca sul tuo sito → estrazione link flusso.
+// Richiede Node 18+ e la dipendenza: npm i stremio-addon-sdk
+// Avvio: node addon.js   (su Render usa la variabile PORT, già gestita)
 
-const PORT = process.env.PORT || 7000;
-
-const manifest = {
-  id: 'org.esempio.stream-addon',
-  version: '1.0.0',
-  name: 'Il mio addon stream',
-  description: 'Addon Stremio che fornisce solo stream da una mia lista di link',
-  resources: ['stream'],
-  types: ['movie', 'series'],
-  idPrefixes: ['tt'],
-  catalogs: [],
+// ======================= CONFIGURAZIONE (modifica qui) =======================
+const SITE = {
+  // URL della pagina di ricerca del sito; {query} verrà sostituito dal titolo.
+  searchUrl: 'https://streamingcommunity.race/?s={query}',
+  // (Opzionale) tieni solo i risultati il cui link corrisponde a questa regex.
+  // Esempio: /\/film\// per scartare categorie, pagine tag, ecc. Metti null per non filtrare.
+  resultLinkFilter: null,
 };
 
-function loadLinks() {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(__dirname, 'links.json'), 'utf8'));
-  } catch (e) {
-    console.error('Errore lettura links.json:', e.message);
-    return {};
-  }
+// Cosa cercare sul sito. Per i film: il titolo. Per le serie personalizzalo in base al sito.
+function buildQuery({ name, season, episode }) {
+  if (season && episode) return `${name} ${season}x${String(episode).padStart(2, '0')}`;
+  return name;
 }
 
-const VIDEO = /\.(mp4|mkv|m3u8|webm|mov|avi)(\?.*)?$/i;
+const CACHE_MINUTES = 10; // i link scadono: non tenerli troppo a lungo
+// ============================================================================
 
-// id film:  "tt1254207"   id serie: "tt0944947:1:2"
-const titleCache = new Map();
-async function getTitle(type, imdb) {
-  if (titleCache.has(imdb)) return titleCache.get(imdb);
-  try {
-    const r = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdb}.json`);
-    const j = await r.json();
-    const name = (j.meta && j.meta.name) || '';
-    if (name) titleCache.set(imdb, name);
-    return name;
-  } catch (e) {
-    console.error('Cinemeta non raggiungibile:', e.message);
-    return '';
-  }
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+// ---------- utilità di rete ----------
+async function fetchText(url, referer) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': UA, ...(referer ? { Referer: referer } : {}) },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} su ${url}`);
+  return res.text();
 }
 
-async function getStreams(type, id) {
-  const links = loadLinks();
-  const [imdb, season, episode] = id.split(':');
-  const needsTitle = JSON.stringify(links).includes('{title}');
-  const title = needsTitle ? await getTitle(type, imdb) : '';
-  const fill = (s) =>
-    s
-      .replace(/\{id\}/g, imdb)
-      .replace(/\{title\}/g, encodeURIComponent(title))
-      .replace(/\{season\}/g, season || '')
-      .replace(/\{episode\}/g, episode || '');
-  // "*" vale per tutti i titoli; {id}, {title}, {season}, {episode} vengono sostituiti
-  const generic = (links['*'] || [])
-    .filter((e) => title || !e.url.includes('{title}')) // senza titolo, salta i link che lo richiedono
-    .map((e) => ({ ...e, url: fill(e.url) }));
-  const entries = [...(links[id] || []), ...generic];
-  return entries.map((e) =>
-    VIDEO.test(e.url)
-      ? { name: e.name || 'Link', title: e.title || e.url, url: e.url } // si riproduce in Stremio
-      : { name: e.name || 'Sito', title: e.title || e.url, externalUrl: e.url } // si apre nel browser
-  );
+// ---------- 1) da id Stremio a titolo ----------
+async function getMeta(type, stremioId) {
+  const [imdb, season, episode] = stremioId.split(':');
+  const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdb}.json`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`Cinemeta HTTP ${res.status}`);
+  const { meta } = await res.json();
+  if (!meta?.name) throw new Error('Titolo non trovato su Cinemeta');
+  const year = String(meta.year || meta.releaseInfo || '').match(/\d{4}/)?.[0] || '';
+  return { name: meta.name, year, season, episode };
 }
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': '*',
-  'Content-Type': 'application/json; charset=utf-8',
-};
+// ---------- 2) ricerca sul sito ----------
+const norm = (s) =>
+  String(s)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 
-function send(res, code, body) {
-  res.writeHead(code, CORS);
-  res.end(JSON.stringify(body));
+function decodeEntities(s) {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
 }
 
-const server = http.createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') return send(res, 204, {});
-  const p = decodeURIComponent(req.url.split('?')[0]);
-
-  if (p === '/' || p === '/manifest.json') return send(res, 200, manifest);
-
-  const m = p.match(/^\/stream\/([^/]+)\/(.+)\.json$/);
-  if (m) {
+// Estrae i link <a> dalla pagina dei risultati, con un "testo" su cui confrontare il titolo.
+function parseAnchors(html, base) {
+  const out = new Map();
+  for (const m of html.matchAll(/<a\b([^>]*?)>([\s\S]*?)<\/a>/gi)) {
+    const attrs = m[1];
+    const href = attrs.match(/href=["']([^"'#]+)["']/i)?.[1];
+    if (!href || /^(javascript:|mailto:)/i.test(href)) continue;
+    let abs;
     try {
-      return send(res, 200, { streams: await getStreams(m[1], m[2]) });
-    } catch (e) {
-      console.error(e);
-      return send(res, 200, { streams: [] });
+      abs = new URL(decodeEntities(href), base).href;
+    } catch {
+      continue;
+    }
+    const inner = decodeEntities(m[2].replace(/<[^>]+>/g, ' '));
+    const titleAttr = attrs.match(/title=["']([^"']+)["']/i)?.[1] || '';
+    const slug = decodeURIComponent(new URL(abs).pathname.replace(/[-_/]+/g, ' '));
+    const text = `${inner} ${titleAttr} ${slug}`;
+    out.set(abs, `${out.get(abs) || ''} ${text}`);
+  }
+  return [...out].map(([url, text]) => ({ url, text }));
+}
+
+// Sceglie il risultato più somigliante al titolo cercato (0..1 + bonus anno).
+function pickBest(anchors, { name, year }) {
+  const want = norm(name).split(' ').filter(Boolean);
+  if (!want.length) return null;
+  let best = null;
+  for (const a of anchors) {
+    if (SITE.resultLinkFilter && !SITE.resultLinkFilter.test(a.url)) continue;
+    const have = new Set(norm(a.text).split(' '));
+    const hit = want.filter((w) => have.has(w)).length;
+    let score = hit / want.length;
+    if (year && have.has(year)) score += 0.2;
+    if (!best || score > best.score) best = { url: a.url, score };
+  }
+  return best && best.score >= 0.6 ? best.url : null;
+}
+
+async function searchSite(meta) {
+  const q = encodeURIComponent(buildQuery(meta));
+  const searchUrl = SITE.searchUrl.replace('{query}', q);
+  const html = await fetchText(searchUrl);
+  return pickBest(parseAnchors(html, searchUrl), meta);
+}
+
+// ---------- 3) estrazione del link al flusso ----------
+const LINK_RE = /https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4|webm)(?:\?[^\s"'<>\\]*)?/gi;
+const RANK = { m3u8: 0, mpd: 1, mp4: 2, webm: 3 };
+
+function findLinks(text) {
+  const normalized = text
+    .replace(/\\\//g, '/')
+    .replace(/\\u0026/g, '&')
+    .replace(/&amp;/g, '&');
+  return [...new Set(normalized.match(LINK_RE) || [])];
+}
+
+function findIframes(html, base) {
+  const out = [];
+  for (const m of html.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)) {
+    try {
+      out.push(new URL(m[1].replace(/&amp;/g, '&'), base).href);
+    } catch {
+      /* ignora */
     }
   }
-  send(res, 404, { error: 'Not found' });
-});
+  return out;
+}
 
-server.listen(PORT, () => console.log(`Addon attivo sulla porta ${PORT}`));
+const rank = (url) => RANK[(url.split('?')[0].split('.').pop() || '').toLowerCase()] ?? 9;
+
+async function extractStreams(pageUrl) {
+  const html = await fetchText(pageUrl);
+  const found = findLinks(html).map((url) => ({ url, referer: pageUrl }));
+  if (!found.length) {
+    for (const frame of findIframes(html, pageUrl).slice(0, 3)) {
+      try {
+        const inner = await fetchText(frame, pageUrl);
+        found.push(...findLinks(inner).map((url) => ({ url, referer: frame })));
+      } catch {
+        /* iframe non raggiungibile */
+      }
+    }
+  }
+  return found.sort((a, b) => rank(a.url) - rank(b.url));
+}
+
+// ---------- 4) tutto insieme + cache ----------
+const cache = new Map();
+
+async function resolveStreams(type, stremioId) {
+  const hit = cache.get(stremioId);
+  if (hit && hit.exp > Date.now()) return hit.streams;
+
+  const meta = await getMeta(type, stremioId);
+  const pageUrl = await searchSite(meta);
+  if (!pageUrl) return [];
+
+  const found = await extractStreams(pageUrl);
+  const streams = found.slice(0, 3).map((f) => ({
+    name: 'Estratto',
+    title: `${meta.name}${meta.year ? ` (${meta.year})` : ''}`,
+    url: f.url,
+    behaviorHints: {
+      notWebReady: true,
+      proxyHeaders: { request: { Referer: f.referer, 'User-Agent': UA } },
+    },
+  }));
+
+  cache.set(stremioId, { streams, exp: Date.now() + CACHE_MINUTES * 60 * 1000 });
+  return streams;
+}
+
+// ---------- server Stremio ----------
+function start() {
+  const { addonBuilder, serveHTTP } = require('stremio-addon-sdk');
+
+  const builder = new addonBuilder({
+    id: 'community.estrattore.flussi',
+    version: '1.0.0',
+    name: 'Estrattore flussi',
+    description: 'Cerca il titolo sul sito configurato ed estrae il link al flusso.',
+    resources: ['stream'],
+    types: ['movie', 'series'],
+    idPrefixes: ['tt'],
+    catalogs: [],
+  });
+
+  builder.defineStreamHandler(async ({ type, id }) => {
+    try {
+      return { streams: await resolveStreams(type, id) };
+    } catch (err) {
+      console.error('Errore:', err.message);
+      return { streams: [] };
+    }
+  });
+
+  serveHTTP(builder.getInterface(), { port: Number(process.env.PORT) || 7000 });
+}
+
+if (require.main === module) start();
+
+module.exports = { parseAnchors, pickBest, findLinks, extractStreams, searchSite, getMeta };
