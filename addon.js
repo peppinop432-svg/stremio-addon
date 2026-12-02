@@ -5,7 +5,7 @@
 // ======================= CONFIGURAZIONE (modifica qui) =======================
 const SITE = {
   // URL della pagina di ricerca del sito; {query} verrà sostituito dal titolo.
-  searchUrl: 'https://streamingcommunity.race/?s={query}',
+  searchUrl: 'https://streamingcommunity.racing/it/search?q={query}',
   // (Opzionale) tieni solo i risultati il cui link corrisponde a questa regex.
   // Esempio: /\/film\// per scartare categorie, pagine tag, ecc. Metti null per non filtrare.
   resultLinkFilter: null,
