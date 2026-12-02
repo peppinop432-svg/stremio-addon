@@ -1,9 +1,26 @@
 {
   "*": [
     {
-      "name": "Streamingcommunity",
-      "title": "Cerca su Streamingcommunity",
-      "url": "https://streamingcommunityz.racing"
+      "name": "JustWatch",
+      "title": "Cerca dove guardarlo su JustWatch",
+      "url": "https://www.justwatch.com/it/cerca?q={title}"
+    },
+    {
+      "name": "IMDb",
+      "title": "Scheda su IMDb",
+      "url": "https://www.imdb.com/title/{id}/"
+    },
+    {
+      "name": "YouTube",
+      "title": "Cerca su YouTube",
+      "url": "https://www.youtube.com/results?search_query={title}"
+    }
+  ],
+  "tt1254207": [
+    {
+      "name": "Esempio",
+      "title": "Big Buck Bunny (play diretto)",
+      "url": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     }
   ]
 }

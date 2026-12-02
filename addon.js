@@ -29,21 +29,41 @@ function loadLinks() {
 const VIDEO = /\.(mp4|mkv|m3u8|webm|mov|avi)(\?.*)?$/i;
 
 // id film:  "tt1254207"   id serie: "tt0944947:1:2"
+const titleCache = new Map();
+async function getTitle(type, imdb) {
+  if (titleCache.has(imdb)) return titleCache.get(imdb);
+  try {
+    const r = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdb}.json`);
+    const j = await r.json();
+    const name = (j.meta && j.meta.name) || '';
+    if (name) titleCache.set(imdb, name);
+    return name;
+  } catch (e) {
+    console.error('Cinemeta non raggiungibile:', e.message);
+    return '';
+  }
+}
+
 async function getStreams(type, id) {
   const links = loadLinks();
   const [imdb, season, episode] = id.split(':');
+  const needsTitle = JSON.stringify(links).includes('{title}');
+  const title = needsTitle ? await getTitle(type, imdb) : '';
   const fill = (s) =>
     s
       .replace(/\{id\}/g, imdb)
+      .replace(/\{title\}/g, encodeURIComponent(title))
       .replace(/\{season\}/g, season || '')
       .replace(/\{episode\}/g, episode || '');
-  // "*" vale per tutti i titoli; {id}, {season}, {episode} vengono sostituiti
-  const generic = (links['*'] || []).map((e) => ({ ...e, url: fill(e.url) }));
+  // "*" vale per tutti i titoli; {id}, {title}, {season}, {episode} vengono sostituiti
+  const generic = (links['*'] || [])
+    .filter((e) => title || !e.url.includes('{title}')) // senza titolo, salta i link che lo richiedono
+    .map((e) => ({ ...e, url: fill(e.url) }));
   const entries = [...(links[id] || []), ...generic];
   return entries.map((e) =>
     VIDEO.test(e.url)
-      ? { name: e.name || 'Link', title: e.title || e.url, url: e.url }
-      : { name: e.name || 'Sito', title: e.title || e.url, externalUrl: e.url }
+      ? { name: e.name || 'Link', title: e.title || e.url, url: e.url } // si riproduce in Stremio
+      : { name: e.name || 'Sito', title: e.title || e.url, externalUrl: e.url } // si apre nel browser
   );
 }
 
