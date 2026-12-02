@@ -11,9 +11,9 @@
       "url": "https://www.imdb.com/title/{id}/"
     },
     {
-      "name": "YouTube",
-      "title": "Cerca su YouTube",
-      "url": "https://www.youtube.com/results?search_query={title}"
+      "name": "Streamingcommunity",
+      "title": "Cerca su Streamingcommunity",
+      "url": "https://streamingcommunityz,racing/results?search_query={title}"
     }
   ],
   "tt1254207": [
